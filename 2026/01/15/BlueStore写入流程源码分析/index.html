@@ -1,0 +1,547 @@
+<!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>BlueStore写入流程源码分析 | Hexo</title><meta name="author" content="Rebellion"><meta name="copyright" content="Rebellion"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#ffffff"><meta name="description" content="准备工作配置ceph.conf，防止osd_op_thread线程超时suicide在ceph.conf文件的OSD组中添加字段osd_op_thread_suicide_timeout &#x3D; 1800来调整osd_op_thread的自杀时间（单位秒），避免时间过短导致osd_op_thread影响调试 1234567&#x2F;&#x2F;file:ceph.conf...[OSD]...osd_op_t">
+<meta property="og:type" content="article">
+<meta property="og:title" content="BlueStore写入流程源码分析">
+<meta property="og:url" content="https://rebelliousness.github.io/2026/01/15/BlueStore%E5%86%99%E5%85%A5%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/index.html">
+<meta property="og:site_name" content="Hexo">
+<meta property="og:description" content="准备工作配置ceph.conf，防止osd_op_thread线程超时suicide在ceph.conf文件的OSD组中添加字段osd_op_thread_suicide_timeout &#x3D; 1800来调整osd_op_thread的自杀时间（单位秒），避免时间过短导致osd_op_thread影响调试 1234567&#x2F;&#x2F;file:ceph.conf...[OSD]...osd_op_t">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://rebelliousness.github.io/img/butterfly-icon.png">
+<meta property="article:published_time" content="2026-01-14T16:25:14.000Z">
+<meta property="article:modified_time" content="2026-12-06T07:00:47.496Z">
+<meta property="article:author" content="Rebellion">
+<meta property="article:tag" content="ceph">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://rebelliousness.github.io/img/butterfly-icon.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "BlueStore写入流程源码分析",
+  "url": "https://rebelliousness.github.io/2026/01/15/BlueStore%E5%86%99%E5%85%A5%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/",
+  "image": "https://rebelliousness.github.io/img/butterfly-icon.png",
+  "datePublished": "2026-01-14T16:25:14.000Z",
+  "dateModified": "2026-12-06T07:00:47.496Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Rebellion",
+      "url": "https://Rebelliousness.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/favicon.png"><link rel="canonical" href="https://rebelliousness.github.io/2026/01/15/BlueStore%E5%86%99%E5%85%A5%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="preconnect" href="//busuanzi.ibruce.info"/><link rel="stylesheet" href="/css/index.css?v=5.5.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@7.1.0/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0d0d0d')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#ffffff')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: undefined,
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'BlueStore写入流程源码分析',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><meta name="generator" content="Hexo 8.0.0"></head><body><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><span class="site-name">Hexo</span></a><a class="nav-page-title" href="/"><span class="site-name">BlueStore写入流程源码分析</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"></div></nav><div id="post-info"><h1 class="post-title">BlueStore写入流程源码分析</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Created</span><time class="post-meta-date-created" datetime="2026-01-14T16:25:14.000Z" title="Created 2026-01-15 00:25:14">2026-01-15</time><span class="post-meta-separator">|</span><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">Updated</span><time class="post-meta-date-updated" datetime="2026-12-06T07:00:47.496Z" title="Updated 2026-12-06 15:00:47">2026-12-06</time></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/ceph/">ceph</a></span></div><div class="meta-secondline"><span class="post-meta-separator">|</span><span class="post-meta-pv-cv" id="" data-flag-title=""><i class="far fa-eye fa-fw post-meta-icon"></i><span class="post-meta-label">Post Views:</span><span id="busuanzi_value_page_pv"><i class="fa-solid fa-spinner fa-spin"></i></span></span></div></div></div></header><main class="layout" id="content-inner"><div id="post"><article class="container post-content" id="article-container"><h1 id="准备工作"><a href="#准备工作" class="headerlink" title="准备工作"></a>准备工作</h1><h2 id="配置ceph-conf，防止osd-op-thread线程超时suicide"><a href="#配置ceph-conf，防止osd-op-thread线程超时suicide" class="headerlink" title="配置ceph.conf，防止osd_op_thread线程超时suicide"></a>配置ceph.conf，防止osd_op_thread线程超时suicide</h2><p>在ceph.conf文件的OSD组中添加字段osd_op_thread_suicide_timeout &#x3D; 1800来调整osd_op_thread的自杀时间（单位秒），避免时间过短导致osd_op_thread影响调试</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line">//file:ceph.conf</span><br><span class="line"></span><br><span class="line">...</span><br><span class="line">[OSD]</span><br><span class="line">...</span><br><span class="line">osd_op_thread_suicide_timeout = 1800</span><br><span class="line">...</span><br></pre></td></tr></table></figure>
+
+<h2 id="创建pool"><a href="#创建pool" class="headerlink" title="创建pool"></a>创建pool</h2><figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">cd</span> ./build</span><br><span class="line">./bin/ceph --conf ./ceph.conf osd pool create mypool 64 64</span><br><span class="line"><span class="comment"># 查看该pool详细信息（副本数、PG数、状态等）</span></span><br><span class="line">./bin/ceph --conf ./ceph.conf osd pool get mypool all</span><br></pre></td></tr></table></figure>
+
+<p><img src="/.io//image-20251224223832945.png" alt="image-20251224223832945"></p>
+<h2 id="ceph之bufferlist"><a href="#ceph之bufferlist" class="headerlink" title="ceph之bufferlist"></a>ceph之bufferlist</h2><p><img src="/.io//buffer.drawio.png" alt="buffer.drawio"></p>
+<h1 id="写入流程堆栈"><a href="#写入流程堆栈" class="headerlink" title="写入流程堆栈"></a>写入流程堆栈</h1><p>通过如下命令向mypool写入对象my_first_object</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">touch</span> ./myoutput/hello_ceph.txt</span><br><span class="line"><span class="built_in">echo</span> <span class="string">&quot;Hello Ceph Pool&quot;</span> &gt; ./myoutput/hello_ceph.txt</span><br><span class="line">./bin/rados --conf ./ceph.conf put my_first_object ./myoutput/hello_ceph.txt -p mypool</span><br></pre></td></tr></table></figure>
+
+<p>tp_osd_tp线程堆栈如下所示</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">#0  BlueStore::queue_transactions (this=0x555558a95e00, ch=..., tls=std::vector of length 1, capacity 1 = &#123;...&#125;, op=..., handle=0x0) at /home/rebellion/clone/ceph/src/os/bluestore/BlueStore.cc:15665</span></span><br><span class="line"><span class="comment">#1  0x0000555556e0531e in PrimaryLogPG::queue_transactions (this=&lt;optimized out&gt;, tls=..., op=...) at /home/rebellion/clone/ceph/src/osd/PrimaryLogPG.h:385</span></span><br><span class="line"><span class="comment">#2  0x0000555557075dc5 in ReplicatedBackend::submit_transaction (this=this@entry=0x55555979a990, soid=..., delta_stats=..., at_version=..., _t=..., trim_to=..., pg_committed_to=..., _log_entries=..., hset_history=std::optional&lt;pg_hit_set_history_t&gt; [no contained value], on_all_commit=&lt;optimized out&gt;, tid=&lt;optimized out&gt;, reqid=..., orig_op=...) at /home/rebellion/clone/ceph/src/osd/ReplicatedBackend.cc:664</span></span><br><span class="line"><span class="comment">#3  0x0000555556da7332 in PrimaryLogPG::issue_repop (this=this@entry=0x555558f20720, repop=repop@entry=0x7ffebc004b60, ctx=ctx@entry=0x7ffebc00d000) at /home/rebellion/clone/ceph/src/osd/PrimaryLogPG.cc:11548</span></span><br><span class="line"><span class="comment">#4  0x0000555556df140f in PrimaryLogPG::execute_ctx (this=this@entry=0x555558f20720, ctx=ctx@entry=0x7ffebc00d000) at /home/rebellion/clone/ceph/src/osd/PrimaryLogPG.cc:4424</span></span><br><span class="line"><span class="comment">#5  0x0000555556df58e2 in PrimaryLogPG::do_op (this=this@entry=0x555558f20720, op=...) at /home/rebellion/clone/ceph/src/osd/PrimaryLogPG.cc:2556</span></span><br><span class="line"><span class="comment">#6  0x0000555556e02d9b in PrimaryLogPG::do_request (this=0x555558f20720, op=..., handle=...) at /home/rebellion/clone/ceph/src/osd/PrimaryLogPG.cc:1938</span></span><br><span class="line"><span class="comment">#7  0x0000555556c9bc6d in OSD::dequeue_op (this=this@entry=0x555558c466a0, pg=..., op=..., handle=...) at /home/rebellion/clone/ceph/src/osd/OSD.cc:9958</span></span><br><span class="line"><span class="comment">#8  0x0000555556f10307 in ceph::osd::scheduler::PGOpItem::run (this=&lt;optimized out&gt;, osd=0x555558c466a0, sdata=&lt;optimized out&gt;, pg=..., handle=...) at /home/rebellion/clone/ceph/src/osd/scheduler/OpSchedulerItem.cc:29</span></span><br><span class="line"><span class="comment">#9  0x0000555556cb7e3d in ceph::osd::scheduler::OpSchedulerItem::run (handle=..., pg=..., sdata=&lt;optimized out&gt;, osd=&lt;optimized out&gt;, this=0x7fff75ffc7b0) at /home/rebellion/clone/ceph/src/osd/scheduler/OpSchedulerItem.h:137</span></span><br><span class="line"><span class="comment">#10 OSD::ShardedOpWQ::_process (this=0x555558c47998, thread_index=&lt;optimized out&gt;, shard_index=&lt;optimized out&gt;, hb=0x7ffebc000e40) at /home/rebellion/clone/ceph/src/osd/OSD.cc:11393</span></span><br><span class="line"><span class="comment">#11 0x000055555727f17e in ShardedThreadPool::shardedthreadpool_worker (this=0x555558c472f8, thread_index=&lt;optimized out&gt;, shard_index=4) at /home/rebellion/clone/ceph/src/common/WorkQueue.cc:346</span></span><br><span class="line"><span class="comment">#12 0x0000555557281a48 in ShardedThreadPool::WorkThreadSharded::entry (this=&lt;optimized out&gt;) at /home/rebellion/clone/ceph/src/common/WorkQueue.h:665</span></span><br><span class="line"><span class="comment">#13 0x0000555557272f7d in Thread::entry_wrapper (this=0x5555595c0390) at /home/rebellion/clone/ceph/src/common/Thread.cc:88</span></span><br><span class="line"><span class="comment">#14 0x0000555557272f93 in Thread::_entry_func (arg=&lt;optimized out&gt;) at /home/rebellion/clone/ceph/src/common/Thread.cc:75</span></span><br><span class="line"><span class="comment">#15 0x00007ffff7094ac3 in start_thread (arg=&lt;optimized out&gt;) at ./nptl/pthread_create.c:442</span></span><br><span class="line"><span class="comment">#16 0x00007ffff71268c0 in clone3 () at ../sysdeps/unix/sysv/linux/x86_64/clone3.S:81</span></span><br></pre></td></tr></table></figure>
+
+<p>OSD收到rados的写入请求后通过BlueStore::queue_transactions进行对象的写入。</p>
+<p>该写入请求{“my_first_object”:”Hello Ceph Pool”}如下图所示的操作：</p>
+<p><img src="/.io//Snipaste_2026-01-12_21-38-37.png" alt="Snipaste_2026-01-12_21-38-37"></p>
+<p><img src="/.io//op_bl.drawio.png" alt="op_bl.drawio"></p>
+<h1 id="BlueStore-queue-transactions源码分析"><a href="#BlueStore-queue-transactions源码分析" class="headerlink" title="BlueStore::queue_transactions源码分析"></a>BlueStore::queue_transactions源码分析</h1><p>BlueStore统一通过BlueStore::queue_transactions进行事务处理，写事务的处理流程如下所示：</p>
+<ol>
+<li><p>将每个事务的on_applied、on_commit以及on_applied_sync回调函数分别加入到on_applied、on_commit以及on_applied_sync中</p>
+<img src="/.io//image-20260124020105104.png" alt="image-20260124020105104" style="zoom:67%;">
+</li>
+<li><p>根据CollectionHandle&amp; ch参数获取Collection，通过Collection获取对应的OpSequencer</p>
+<img src="/.io//image-20260124020211564.png" alt="image-20260124020211564" style="zoom:67%;">
+</li>
+<li><p>创建一个TransContext* txc，TransContext表示一个关于事务组的状态机上下文</p>
+<img src="/.io//image-20260124020242627.png" alt="image-20260124020242627" style="zoom:67%;">
+</li>
+<li><p><em>txc_add_transaction对每个事务的元数据的查找或创建，接着对事务的操作类型调用相应的函数，Transaction::OP_WRITE调用BlueStore::_write函数执行异步DirectIO写入操作或者执行延迟写入</em></p>
+<img src="/.io//image-20260124020311372.png" alt="image-20260124020311372" style="zoom:67%;">
+</li>
+<li><p>_计算所有io的消耗，用于后续限流操作（写抑制），接着_txc_write_nodes将元数据更新操作加入RocksDB事务的WriteBatch中</p>
+<img src="/.io//image-20260124020403266.png" alt="image-20260124020403266" style="zoom:67%;">
+</li>
+<li><p>若有延迟写入，则将该操作加入RocksDB事务的WriteBatch中</p>
+<img src="/.io//image-20260124020434711.png" alt="image-20260124020434711" style="zoom:67%;">
+</li>
+<li><p>更新空间分配（freelistmanager），删除失效的kv数据</p>
+<img src="/.io//image-20260124020502059.png" alt="image-20260124020502059" style="zoom:67%;">
+</li>
+<li><p>执行限流操作</p>
+<img src="/.io//image-20260124020527874.png" alt="image-20260124020527874" style="zoom:67%;">
+</li>
+<li><p>_txc_state_proc执行txc对应状态的行为并进行状态转移，此时txc状态为STATE_PREPARE</p>
+<img src="/.io//image-20260124020541939.png" alt="image-20260124020541939" style="zoom:67%;"></li>
+</ol>
+<h2 id="BlueStore-txc-add-transaction"><a href="#BlueStore-txc-add-transaction" class="headerlink" title="BlueStore::_txc_add_transaction"></a>BlueStore::_txc_add_transaction</h2><ol>
+<li><p>创建与事务objects数量相同的OnodeRef vector</p>
+<img src="/.io//image-20260124020817327.png" alt="image-20260124020817327" style="zoom:67%;">
+</li>
+<li><p>通过op-&gt;oid获取ovec中对应的OnodeRef&amp; o，若o为空则在事务对应的collection中查找</p>
+<img src="/.io//image-20260124020906152.png" alt="image-20260124020906152" style="zoom:67%;">
+</li>
+<li><p>根据op-&gt;op执行对应操作</p>
+<img src="/.io//image-20260124021142169.png" alt="image-20260124021142169" style="zoom:67%;">
+
+<img src="/.io//image-20260124021204548.png" alt="image-20260124021204548" style="zoom:67%;">
+
+<img src="/.io//image-20260124021251460.png" alt="image-20260124021251460" style="zoom:67%;"></li>
+</ol>
+<h3 id="BlueStore-write"><a href="#BlueStore-write" class="headerlink" title="BlueStore::_write"></a>BlueStore::_write</h3><img src="/.io//image-20260124022423439.png" alt="image-20260124022423439" style="zoom:67%;">
+
+<ul>
+<li><p>16585行判断写入数据是否超出对象最大长度；</p>
+</li>
+<li><p>16586行，若超出对象最大长度则返回-E2BIG；</p>
+</li>
+<li><p>16588~16594行，为onode分配nid，根据use_write_v2标志执行_do_write_v2或者_do_write，最后更新元数据；</p>
+</li>
+</ul>
+<h4 id="BlueStore-do-write"><a href="#BlueStore-do-write" class="headerlink" title="BlueStore::_do_write"></a>BlueStore::_do_write</h4><img src="/.io//image-20260124021502926.png" alt="image-20260124021502926" style="zoom:67%;">
+
+<ul>
+<li><p>16392行创建WriteContext wctx；</p>
+</li>
+<li><p>16393行设置写入选项，例如设置是否写入buffer、校验以及压缩选项等；</p>
+</li>
+<li><p>16394行加载涉及范围内的所有extent到extent_map中(主要针对开启分片功能情况)；</p>
+</li>
+<li><p>16395行调用_do_write_data，该函数根据blob情况执行aio_write、添加一个延迟写操作txc-&gt;deferred_txn_ops或向wctx-&gt;writes添加一个write_item；</p>
+</li>
+<li><p>16396行调用_do_alloc_write为wctx-&gt;writes分配空间并执行；</p>
+</li>
+</ul>
+<img src="/.io//image-20260124021629621.png" alt="image-20260124021629621" style="zoom:67%;">
+
+<ul>
+<li>16411行调用_wctx_finish清空wctx-&gt;old_extents；</li>
+</ul>
+<img src="/.io//image-20260124021734653.png" alt="image-20260124021734653" style="zoom:67%;">
+
+<ul>
+<li>16435~16436行更新o-&gt;extent_map；</li>
+</ul>
+<h5 id="do-write-data"><a href="#do-write-data" class="headerlink" title="_do_write_data"></a>_do_write_data</h5><img src="/.io//image-20260124021916169.png" alt="image-20260124021916169" style="zoom:67%;">
+
+<p>如下图所示<code>_do_writ_data</code>根据 <code>min_alloc_size</code> 来切分 [offset, length] 的写，然后分别依据<code>_do_write_small</code>和 <code>_do_write_big</code>来处理</p>
+<p><img src="/.io//small_or_big_write.drawio.png" alt="small_or_big_write.drawio"></p>
+<h6 id="do-write-small"><a href="#do-write-small" class="headerlink" title="_do_write_small"></a>_do_write_small</h6><img src="/.io//image-20260125002258627.png" alt="image-20260125002258627" style="zoom:67%;">
+
+<img src="/.io//image-20260124022001287.png" alt="image-20260124022001287" style="zoom: 67%;">
+
+<ul>
+<li>定义后续过程所需的变量：<ul>
+<li>end_offs为写入数据结尾处的偏移</li>
+<li>bufferlist bl为写入数据的副本</li>
+<li>max_bsize为wctx-&gt;target_blob_size和min_alloc_size之间的较大值，表示此次写入最大。min_alloc_size为最小分配单元，wctx-&gt;target_blob_size为min_alloc_size的整数倍，若开启压缩写则wctx-&gt;target_blob_size至少为2*min_alloc_size，否则为0。</li>
+<li>alloc_len为分配空间单元，其等于min_alloc_size</li>
+<li>offset0为offset对齐alloc_lenn之后的偏移</li>
+<li>any_change，该变量用于表示后续用于搜寻lextent的迭代器ep和prev_ep是否改变</li>
+</ul>
+</li>
+</ul>
+<img src="/.io//image-20260124022129656.png" alt="image-20260124022129656" style="zoom:67%;">
+
+<ul>
+<li><p>15208行加载涉及范围[min_off, offset + max_bsize]的所有extent到extent_map中(主要针对开启分片功能情况)；</p>
+</li>
+<li><p>15211~15212行定义begin和end为o-&gt;extent_map.extent_map.begin()和o-&gt;extent_map.extent_map.end()；</p>
+</li>
+<li><p>15213行通过seek_lextent找到一个offset对应的lextent迭代器ep；</p>
+</li>
+<li><p>15214~15219行对ep进行调整；</p>
+</li>
+<li><p>15220~15224行定义prev_ep，该迭代器用于逆向搜索extent_map，若ep=&#x3D;begin则prev_ep&#x3D;&#x3D;end跳过逆向搜索，否则prev_ep为ep前一个迭代器</p>
+</li>
+</ul>
+<blockquote>
+<p>[!NOTE]</p>
+<ul>
+<li>seek_lextent函数。struct Extent对比较运算符进行了重载，使用成员变量logical_offset进行比较</li>
+</ul>
+<figure class="highlight c++"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">//file:BlueStore.h</span></span><br><span class="line"><span class="keyword">class</span> <span class="title class_">BlueStore</span> : <span class="keyword">public</span> ObjectStore, <span class="keyword">public</span> <span class="type">md_config_obs_t</span> &#123;</span><br><span class="line">...</span><br><span class="line">  <span class="keyword">struct</span> <span class="title class_">Extent</span> : <span class="keyword">public</span> ExtentBase &#123;</span><br><span class="line">    <span class="type">uint32_t</span> logical_offset = <span class="number">0</span>;  <span class="comment">///&lt; logical offset</span></span><br><span class="line">    <span class="type">uint32_t</span> blob_offset = <span class="number">0</span>;     <span class="comment">///&lt; blob offset</span></span><br><span class="line">    <span class="type">uint32_t</span> length = <span class="number">0</span>;          <span class="comment">///&lt; length</span></span><br><span class="line">    BlobRef blob;                 <span class="comment">///&lt; the blob with our data</span></span><br><span class="line">    ...</span><br><span class="line">    <span class="comment">// comparators for intrusive_set</span></span><br><span class="line">    <span class="keyword">friend</span> <span class="type">bool</span> <span class="keyword">operator</span>&lt;(<span class="type">const</span> Extent&amp; a, <span class="type">const</span> Extent&amp; b) &#123;</span><br><span class="line">      <span class="keyword">return</span> a.logical_offset &lt; b.logical_offset;</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="keyword">friend</span> <span class="type">bool</span> <span class="keyword">operator</span>&gt;(<span class="type">const</span> Extent&amp; a, <span class="type">const</span> Extent&amp; b) &#123;</span><br><span class="line">      <span class="keyword">return</span> a.logical_offset &gt; b.logical_offset;</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="keyword">friend</span> <span class="type">bool</span> <span class="keyword">operator</span>==(<span class="type">const</span> Extent&amp; a, <span class="type">const</span> Extent&amp; b) &#123;</span><br><span class="line">      <span class="keyword">return</span> a.logical_offset == b.logical_offset;</span><br><span class="line">    &#125;</span><br><span class="line">    ...</span><br><span class="line">  &#125;</span><br><span class="line">...</span><br><span class="line">  <span class="keyword">typedef</span> boost::intrusive::set&lt;Extent&gt; <span class="type">extent_map_t</span>;</span><br><span class="line">...</span><br><span class="line">  <span class="keyword">struct</span> <span class="title class_">ExtentMap</span> &#123;</span><br><span class="line">  ...</span><br><span class="line">    <span class="type">extent_map_t</span> extent_map;</span><br><span class="line">  ...</span><br><span class="line">  &#125;</span><br><span class="line">...</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<img src="/.io//image-20260124022215678.png" alt="image-20260124022215678" style="zoom:67%;">
+
+<p>​	<code>seek_lextent</code>调用<code>lower_bound</code>返回<code>logic_offset</code>第一个大于等于offset的lextent迭代器fp，<strong>代码4234~4239行</strong>调整<code>fp</code>，调整后的<code>fp</code>的情况如下所示：</p>
+<p>​	1.offset大于<code>extent_map</code>的所有<code>lextent</code>的<code>logic_offset</code>，则<code>fp</code>&#x3D;<code>extent_map.end()</code></p>
+<p><img src="/.io//seek_lextent2.drawio.png" alt="seek_lextent2.drawio"></p>
+<p>​	2.offset小于<code>extent_map</code>的所有<code>lextent</code>的<code>logic_offset</code>，则<code>fp</code>&#x3D;<code>extent_map.begin()</code></p>
+<p><img src="/.io//seek_lextent1.drawio.png" alt="seek_lextent1.drawio"></p>
+<p>​	3.offset位于某个<code>extent_map</code>的<code>lextent</code>的<code>[logic_offset, logical_end()]</code>，则<code>fp</code>指向该<code>lextent</code></p>
+<p><img src="/.io//seek_lextent3.drawio.png" alt="seek_lextent3.drawio"></p>
+<p>​	4.offset位于<code>extent_map</code>的两个相邻的<code>lextent1</code>和<code>lextent2</code>之间，则<code>fp</code>指向该<code>lextent2</code></p>
+<p><img src="/.io//seek_lextent4.drawio.png" alt="seek_lextent4.drawio"></p>
+<ul>
+<li>ep的调整</li>
+</ul>
+<img src="/.io//image-20260124211840698.png" alt="image-20260124211840698" style="zoom:67%;">
+
+<p>​	seek_lextent获取到offset对应的lextent迭代器ep后在15214行~15219行对ep进行调整，该调整主要处理如下情况：</p>
+<p><img src="/.io//ep%E8%B0%83%E6%95%B4.drawio.png" alt="ep调整.drawio"></p>
+<p>​	ep此时指向lextent2，且lextent1和lextent2共用一个Blob，此时会调整ep指向lextent1。</p>
+<ul>
+<li><p>min_alloc_size、block_size和wctx-&gt;target_blob_size大小</p>
+<p>下图为本机环境（存储设备为sumsang 980，1TB）运行时的min_alloc_size、block_size和wctx-&gt;target_blob_size变量的大小</p>
+<p><img src="/.io//image-20260124225615798.png" alt="image-20260124225615798"></p>
+<p><img src="/.io//image-20260124225914676.png" alt="image-20260124225914676"></p>
+</li>
+</ul>
+</blockquote>
+<p><strong>正向搜索lextent</strong></p>
+<img src="/.io//image-20260125002730500.png" alt="image-20260125002730500" style="zoom:67%;">
+
+<p>开始正向搜索lextent</p>
+<ul>
+<li><p>15240行判断当前ep指向的lextent的logical_offset是否小于offset+max_bsize，若不满足则执行<strong>逆向搜索lextent</strong>，否则继续执行；</p>
+</li>
+<li><p>15246行~15247行，max_off为ep指向的lextent逻辑结束位置，bstart为ep指向的lextent在其所属的blob中的起始地址；</p>
+<ul>
+<li><p>15251行~15258行，判断ep指向的lextent是否满足如下三个条件：</p>
+<ol>
+<li><p>blob中的起始地址小于写入数据的结束位置</p>
+</li>
+<li><p>该blob是可变的</p>
+</li>
+<li><p><code>ep-&gt;logical_offset</code> % <code>min_alloc_size</code> &#x3D; <code>ep-&gt;blob_offset</code> % <code>min_alloc_size</code></p>
+<p>若不满足上述三个条件则ep指向下一个lextent，继续循环；</p>
+<p>否则继续执行else分支；</p>
+</li>
+</ol>
+</li>
+</ul>
+</li>
+</ul>
+<img src="/.io//image-20260125003748228.png" alt="image-20260125003748228" style="zoom:67%;">
+
+<ul>
+<li><p>15259行获取blob的块大小。若开启了校验和则为block_size和1&lt;csum_chunk_order中的较大值；否则为block_size;</p>
+</li>
+<li><p>15261~15263行定义head_pad、tail_pad。head_pad表示写入数据起始偏移在一个chunk_size中的头部填充大小，tail_pad表示写入数据结尾偏移在一个chunk_size中的尾部填充大小；</p>
+</li>
+<li><p>15264~15267行判断写入数据是否需要填充，若需要则加载涉及范围[offset-head_pad, end_offs-offset+head_pad+tail_pad]的所有extent到extent_map中(主要针对开启分片功能情况)；</p>
+</li>
+<li><p>15268~15274行判断头部填充与尾部填充是否有其他lextent使用，若有则将对应填充的大小设置为0；</p>
+</li>
+<li><p>15276~15277行定义b_off和b_len为写入数据在blob的中的起始偏移以及写入长度。</p>
+</li>
+</ul>
+<img src="/.io//image-20260125235917476.png" alt="image-20260125235917476" style="zoom:67%;">
+
+<ul>
+<li><p>判断b_off和b_len是否满足如<a name="anchor1">4个条件</a>：</p>
+<ol>
+<li>b_off和b_len与chunk_size对齐（对应15268~15269行和15272行的if判断为false时满足 ，即对应填充大小为0或者不存在使用该填充范围的lextent）；</li>
+<li>该blob对应的物理磁盘长度大于等于写入数据在blob中的结束位置；</li>
+<li>该blob在[b_off,b_len]对应的物理磁盘块区间未使用；</li>
+<li>该blob在[b_off,b_len]对应的物理磁盘块区间已分配；</li>
+</ol>
+</li>
+<li><p>若满足上述条件则继续执行;</p>
+</li>
+<li><p>15284~15285行，执行_buffer_cache_write写入缓存Cache;</p>
+</li>
+<li><p>15286行，对头部和尾部进行zero填充；</p>
+<ul>
+<li>15292行，判断未启用bluestore_debug_omit_block_device_write则执行如下操作：<ul>
+<li><p>15293~15305行，若b_len&lt;prefer_deferred_size（延迟写入大小阈值）则执行延迟写入</p>
+<ul>
+<li>15296行创建bluestore_deferred_op_t* op；</li>
+<li>15297行设置该op的操作属性为bluestore_deferred_op_t::OP_WRITE；</li>
+<li>15298~15303行执行bluestore_blob_t::map；</li>
+<li>15304行设置op的数据指向bl；</li>
+</ul>
+</li>
+<li><p>15305~15310行，若b_len&gt;prefer_deferred_size（延迟写入大小阈值），其中15306~15309行执行bluestore_blob_t::map_bl;</p>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><p>15312行，计算写入数据的校验和；</p>
+</li>
+<li><p>15314行，通过set_lextent函数分配新的lextent并将blob中[b_off+head_pad,b_off+head_pad+length]的部分分配给该lextent使用；</p>
+</li>
+<li><p>15316行，标记该blob中[b_off+head_pad,b_off+head_pad+length]的部分为已使用。</p>
+</li>
+</ul>
+<blockquote>
+<p>[!NOTE]</p>
+<ul>
+<li><p><strong>bluestore_blob_t::map</strong></p>
+<img src="/.io//image-20260126220630703.png" alt="image-20        260126220630703" style="zoom:67%;">
+
+<img src="/.io//image-20260126220725825.png" alt="image-20260126220725825" style="zoom:67%;">
+
+<ul>
+<li>787~794行定位写入数据的起始偏移所在的pextent（物理extent），p为指向该pextent的迭代器；</li>
+<li>795~803行对每个受写入数据影响的pextent执行函数f（传入的函数指针），_do_write_small传入的函数如下：</li>
+</ul>
+<figure class="highlight c++"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">[&amp;](<span class="type">uint64_t</span> offset, <span class="type">uint64_t</span> length) &#123;</span><br><span class="line">     op-&gt;extents.<span class="built_in">emplace_back</span>(<span class="built_in">bluestore_pextent_t</span>(offset, length));</span><br><span class="line">     <span class="keyword">return</span> <span class="number">0</span>;</span><br></pre></td></tr></table></figure>
+
+<p>​    即将受本次写入影响的pextent的受影响区域以struct bluestore_pextent_t（如下图所示，该结构体表示物理磁盘上一段连续的空间，其中offset表示该空间起始处的偏移，length表示该空间的长度）的形式加入op-&gt;extents；</p>
+<img src="/.io//image-20260126222132060.png" alt="image-20260126222132060" style="zoom:67%;">
+</li>
+<li><p><strong>bluestore_blob_t::map_bl</strong></p>
+<img src="/.io//image-20260126221636703.png" alt="image-20260126221636703" style="zoom:67%;">
+
+<ul>
+<li><p>811~817行定位写入数据的起始偏移所在的pextent（物理extent），p为指向该pextent的迭代器；</p>
+</li>
+<li><p>818~829行对写入数据和其对应的pextent执行参数f指向的函数，其中传入的f如下：</p>
+</li>
+</ul>
+<figure class="highlight c++"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">[&amp;](<span class="type">uint64_t</span> offset, bufferlist&amp; t) &#123;</span><br><span class="line">		bdev-&gt;<span class="built_in">aio_write</span>(offset, t, &amp;txc-&gt;ioc, wctx-&gt;buffered);</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p>​    即将写入数据异步写入到该数据对应的pextent所表示的物理磁盘空间中。</p>
+</li>
+<li><p>Onode、lextent、Blob、pextent之间的关系</p>
+<img src="/.io//onode_extent.drawio.png" alt="onode_extent.drawio"></li>
+</ul>
+</blockquote>
+<blockquote>
+<p>[!NOTE]</p>
+<p><strong>punch_hole和set_lextent</strong></p>
+<img src="/.io//image-20260127212324900.png" alt="image-20260127212324900" style="zoom: 80%;">
+
+<ul>
+<li>4369行通过seek_lextent找到一个offset对应的lextent迭代器p</li>
+<li>4376~4385行，若满足p-&gt;logical_offset&lt;offset且p-&gt;logical_end()&gt;end，则执行如下操作：<ul>
+<li>4378~4381行，为p指向的lextent中被修改的部分创建OldExtent并插入old_extents；</li>
+<li>4382行，为p指向的lextent中未修改的尾部部分调用add函数，该函数为尾部部分创建Extent作为lextent并插入extent_map;</li>
+<li>4384行，将p指向的lexten的长度设置为头部部分长度；</li>
+<li>4385行，退出循环；</li>
+</ul>
+</li>
+<li>4386~4395行，若满足p-&gt;logical_offset&lt;offset且p-&gt;logical_end()&lt;&#x3D;end，则执行如下操作：<ul>
+<li>4389~4392行，为p指向的lextent中被修改的部分创建OldExtent并插入old_extents；</li>
+<li>4393行，将p指向的lextent对应的长度设置为头部部分长度；</li>
+<li>4394行，将p指向下一个lextent；</li>
+<li>4395行，结束本次循环；</li>
+</ul>
+</li>
+<li>4391~4405行，若满足p-&gt;logical_offset&gt;&#x3D;offset且p-&gt;logical_offset+p-&gt;length&lt;&#x3D;end，则执行如下操作：<ul>
+<li>4400~4402行，为p指向的整个lextent创建OldExtent并插入old_extents；</li>
+<li>4403行，删除p指向的lextent并将p指向下一个lextent；</li>
+<li>4404行，结束本次循环；</li>
+</ul>
+</li>
+<li>4407~4414行，若满足如下条件p-&gt;logical_offset&gt;&#x3D;offset且p-&gt;logical_offset+p-&gt;length&gt;end，则执行如下操作：<ul>
+<li>4407~4410行，为p指向的lextent中被修改的部分创建OldExtent并插入old_extents；</li>
+<li>4412行，为p指向的lextent中未修改的尾部部分调用add函数，该函数为尾部部分创建Extent作为lextent并插入exteng_map;</li>
+<li>4413行，删除p指向的lextent；</li>
+<li>4414行，退出循环；</li>
+</ul>
+</li>
+</ul>
+<img src="/.io//image-20260127211649555.png" alt="image-20260127211649555" style="zoom:67%;">
+
+<ul>
+<li>4429~4431行，将原先对应[logical_offset,logical_offset+length)范围的lextent执行punch_hole函数；</li>
+<li>4433行创建Extent，该Extent的b为该Extent使用的blob，logical_offset为写入数据在Onode中逻辑偏移，blob_offset为数据在blob上的偏移（不包括头部填充），length为写入数据的长度；</li>
+<li>4434行将创建的Extent作为lextent插入extent_map中；</li>
+<li>4435行判断是否需要重新分片；</li>
+</ul>
+</blockquote>
+<p>若b_off和b_len不满足<a href="#anchor1" title="content">上述条件</a>时执行如下操作：</p>
+<img src="/.io//image-20260201011748653.png" alt="image-20260201011748653" style="zoom:67%;">
+
+<ul>
+<li>15324~15325行，定义head_read、tail_read。head_read表示写入数据在一个chunk_size中的头部未对齐段大小，tail_pad表示写入数据结尾偏移在一个chunk_size中的尾部未对齐段大小；</li>
+<li>15326~15327行，判断head_read、tail_read是否同时满足如下三个条件：<ol>
+<li>head_read或tail_read非空；</li>
+<li>b_off和b_len对齐chunk_size之后的写入位置的结尾不超过blob对应的磁盘空间边界；</li>
+<li>head_read+tail_read小于min_alloc_size;</li>
+</ol>
+</li>
+<li>15329~15330行，若满足上述三个条件，则将b_off和b_len对齐chunk_size;</li>
+<li>15333行，若不满足上述三个条件，则将head_read和tail_read置为0；</li>
+</ul>
+<img src="/.io//image-20260201013955185.png" alt="image-20260201013955185" style="zoom:67%;">
+
+<ul>
+<li>15337~15339行，判断b_off和b_len是否满足如下<a name="anchor2">三个条件</a>：<ol>
+<li>b_off和b_len对应的磁盘空间不超过blob的磁盘空间边界；</li>
+<li>b_off和b_len均对齐chunk_size;</li>
+<li>b_off和b_len对应的磁盘空间是blob已分配的；</li>
+</ol>
+</li>
+<li>若b_off和b_len满足上述条件则执行如下操作：<ul>
+<li>15340行，给写入数据对应的bufferlist bl的头部和尾部分别插入大小为head_read和tail_read的buffer空间；</li>
+<li>15344~15370行，从磁盘中读取头部和尾部未对齐段的数据，并将数据加入到bufferlist bl的头部和尾部；</li>
+</ul>
+</li>
+</ul>
+<img src="/.io//image-20260201014136333.png" alt="image-20260201014136333" style="zoom:67%;">
+
+<ul>
+<li>15373行，执行_buffer_cache_write将写入数据对应的buffer bl写入缓存Cache;</li>
+<li>15376~15398行，计算写入数据对应的buffer bl的校验和，若未启用bluestore_debug_omit_block_device_write则执行延迟写入，分配新的lextent并将写入返回对应的blob的磁盘空间标记为已使用，最后返回；</li>
+</ul>
+<img src="/.io//image-20260201183639072.png" alt="image-20260201183639072" style="zoom:67%;">
+
+<ul>
+<li>若不满足<a href="#anchor2" title="content">上述条件</a>，证明没有空闲的空间直接供新数据写入，下一步尝试复用blob，15401行判断是否可重用blob，若可重用则执行如下操作：<ul>
+<li>15411行，执行wctx-&gt;has_conflict判断[offset0,offset0+alloc_len]范围的写入是否有冲突，若没有冲突则执行如下操作：<ul>
+<li>15415~15417行，定义b_off和b_off0为写入数据在blob中的起始偏移，对[offset,offset+length)范围的lextent执行punch_hole函数</li>
+<li>15420~15430行，若为配置buestore_zero_block_detection选项且写入数据非0，则执行如下操作：<ul>
+<li>15421行，对写入数据未对齐chunk_size的头部和尾部填充0；</li>
+<li>15428行，调用<code>wctx-&gt;write</code>向这个WriteContext对象的writes(<code>vector&lt;write_item&gt;</code>)容器种添加write_item</li>
+</ul>
+</li>
+<li>15431~15438行，若写入数据bl为0，则跳过此次写入；</li>
+<li>15440行，函数退出；</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<img src="/.io//image-20260201195548919.png" alt="image-20260201195548919" style="zoom:67%;">
+
+<ul>
+<li>15444~15446行，函数执行到这则表明该ep对应的lextent不满足此次写入的需求，则令ep指向下一个lextent，end_ep与ep指向相同lextent，any_change赋值为true；</li>
+</ul>
+<p><strong>逆向搜索lextent</strong></p>
+<img src="/.io//image-20260201195913634.png" alt="image-20260201195913634" style="zoom:67%;">
+
+<img src="/.io//image-20260201195951378.png" alt="image-20260201195951378" style="zoom:67%;">
+
+<ul>
+<li>逆向搜索的执行流程主要是判断对应的blob是否可重用，若可重用则执行与正向搜索中blob可重用部分相同的流程，若不可重用则令prev_ep指向上一个lextent；</li>
+<li>15508行，根据any_change是标志执行下一轮循环或者退出循环；</li>
+</ul>
+<h6 id="do-write-big"><a href="#do-write-big" class="headerlink" title="_do_write_big"></a>_do_write_big</h6><p>当写入数据的offset和length均对齐min_alloc_size时，使用do_write_big()。大写的流程和小写类似但比较简单，只是在向前向后搜索时找到可以复用的blob记录下对应的b（blob）和b_off，如果不能复用则新建一个blob，在最后将这些信息都登记到一个WriteContext对象（wctx）中。其中do_write_big也有延迟写操作，当写入数据范围跨越了两个lextent且这两个lextent表示的范围涵盖了本次写入数据所在的范围则执行_do_write_big_apply_deferred进行延迟写。</p>
+<center>To Be Continued</center>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Rebelliousness.github.io">Rebellion</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://rebelliousness.github.io/2026/01/15/BlueStore%E5%86%99%E5%85%A5%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/">https://rebelliousness.github.io/2026/01/15/BlueStore%E5%86%99%E5%85%A5%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="tag_share"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/ceph/">ceph</a></div><div class="post-share"><div class="social-share" data-image="/img/butterfly-icon.png" data-sites="facebook,x,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.6/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.6/sharejs/dist/js/social-share.min.js" defer></script></div></div><nav class="pagination-post" id="pagination"><a class="pagination-related" href="/2026/01/26/hello-world/" title="Hello World"><div class="cover" style="background: var(--default-bg-color)"></div><div class="info"><div class="info-1"><div class="info-item-1">Previous</div><div class="info-item-2">Hello World</div></div><div class="info-2"><div class="info-item-1">Welcome to Hexo! This is your very first post. Check documentation for more info. If you get any problems when using Hexo, you can find the answer in troubleshooting or you can ask me on GitHub. Quick StartCreate a new post1$ hexo new &quot;My New Post&quot;  More info: Writing Run server1$ hexo server  More info: Server Generate static files1$ hexo generate  More info: Generating Deploy to remote sites1$ hexo deploy  More info: Deployment </div></div></div></a><a class="pagination-related" href="/2025/12/11/ceph%E7%BC%96%E8%AF%91%E8%B0%83%E8%AF%95/" title="ceph编译调试"><div class="cover" style="background: var(--default-bg-color)"></div><div class="info text-right"><div class="info-1"><div class="info-item-1">Next</div><div class="info-item-2">ceph编译调试</div></div><div class="info-2"><div class="info-item-1">一、获取ceph源码12345export http_proxy=&quot;http://127.0.0.1:7890&quot;export https_proxy=&quot;http://127.0.0.1:7890&quot;git clone https://github.com/ceph/ceph.gitcd ./cephgit submodule update  --recursive --init  二、安装依赖项12cd ceph./install-deps.sh  三、编译ceph123./do_cmake.sh -DWITH_MANPAGE=OFF -DWITH_BABELTRACE=OFF -DWITH_MGR_DASHBOARD_FRONTEND=OFF -DCMAKE_BUILD_TYPE=Degug -DWITH_CCACHE=OFF -DSPAWN_TEST_ADDRESS_SANITIZER=OFF -DWITH_DMCLOCK_TESTS=OFF -DWITH_GTEST_PARALLEL=OFF -DWITH_SYSTEM_GTEST=OF...</div></div></div></a></nav><div class="relatedPosts"><div class="headline"><i class="fas fa-thumbs-up fa-fw"></i><span>Related Articles</span></div><div class="relatedPosts-list"><a class="pagination-related" href="/2025/12/11/ceph%E7%BC%96%E8%AF%91%E8%B0%83%E8%AF%95/" title="ceph编译调试"><div class="cover" style="background: var(--default-bg-color)"></div><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2025-12-11</div><div class="info-item-2">ceph编译调试</div></div><div class="info-2"><div class="info-item-1">一、获取ceph源码12345export http_proxy=&quot;http://127.0.0.1:7890&quot;export https_proxy=&quot;http://127.0.0.1:7890&quot;git clone https://github.com/ceph/ceph.gitcd ./cephgit submodule update  --recursive --init  二、安装依赖项12cd ceph./install-deps.sh  三、编译ceph123./do_cmake.sh -DWITH_MANPAGE=OFF -DWITH_BABELTRACE=OFF -DWITH_MGR_DASHBOARD_FRONTEND=OFF -DCMAKE_BUILD_TYPE=Degug -DWITH_CCACHE=OFF -DSPAWN_TEST_ADDRESS_SANITIZER=OFF -DWITH_DMCLOCK_TESTS=OFF -DWITH_GTEST_PARALLEL=OFF -DWITH_SYSTEM_GTEST=OF...</div></div></div></a></div></div></div><div class="aside-content" id="aside-content"><div class="card-widget card-info text-center"><div class="avatar-img"><img src="/img/butterfly-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="author-info-name">Rebellion</div><div class="author-info-description"></div><div class="site-data"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">4</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">3</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">2</div></a></div><a id="card-info-btn" target="_blank" rel="noopener" href="https://github.com/xxxxxx"><i class="fab fa-github"></i><span>Follow Me</span></a></div><div class="card-widget card-announcement"><div class="item-headline"><i class="fas fa-bullhorn fa-shake"></i><span>Announcement</span></div><div class="announcement_content">This is my Blog</div></div><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><div class="toc-content"><ol class="toc"><li class="toc-item toc-level-1"><a class="toc-link" href="#%E5%87%86%E5%A4%87%E5%B7%A5%E4%BD%9C"><span class="toc-number">1.</span> <span class="toc-text">准备工作</span></a><ol class="toc-child"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E9%85%8D%E7%BD%AEceph-conf%EF%BC%8C%E9%98%B2%E6%AD%A2osd-op-thread%E7%BA%BF%E7%A8%8B%E8%B6%85%E6%97%B6suicide"><span class="toc-number">1.1.</span> <span class="toc-text">配置ceph.conf，防止osd_op_thread线程超时suicide</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%88%9B%E5%BB%BApool"><span class="toc-number">1.2.</span> <span class="toc-text">创建pool</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#ceph%E4%B9%8Bbufferlist"><span class="toc-number">1.3.</span> <span class="toc-text">ceph之bufferlist</span></a></li></ol></li><li class="toc-item toc-level-1"><a class="toc-link" href="#%E5%86%99%E5%85%A5%E6%B5%81%E7%A8%8B%E5%A0%86%E6%A0%88"><span class="toc-number">2.</span> <span class="toc-text">写入流程堆栈</span></a></li><li class="toc-item toc-level-1"><a class="toc-link" href="#BlueStore-queue-transactions%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90"><span class="toc-number">3.</span> <span class="toc-text">BlueStore::queue_transactions源码分析</span></a><ol class="toc-child"><li class="toc-item toc-level-2"><a class="toc-link" href="#BlueStore-txc-add-transaction"><span class="toc-number">3.1.</span> <span class="toc-text">BlueStore::_txc_add_transaction</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#BlueStore-write"><span class="toc-number">3.1.1.</span> <span class="toc-text">BlueStore::_write</span></a><ol class="toc-child"><li class="toc-item toc-level-4"><a class="toc-link" href="#BlueStore-do-write"><span class="toc-number">3.1.1.1.</span> <span class="toc-text">BlueStore::_do_write</span></a><ol class="toc-child"><li class="toc-item toc-level-5"><a class="toc-link" href="#do-write-data"><span class="toc-number">3.1.1.1.1.</span> <span class="toc-text">_do_write_data</span></a><ol class="toc-child"><li class="toc-item toc-level-6"><a class="toc-link" href="#do-write-small"><span class="toc-number">3.1.1.1.1.1.</span> <span class="toc-text">_do_write_small</span></a></li><li class="toc-item toc-level-6"><a class="toc-link" href="#do-write-big"><span class="toc-number">3.1.1.1.1.2.</span> <span class="toc-text">_do_write_big</span></a></li></ol></li></ol></li></ol></li></ol></li></ol></li></ol></div></div><div class="card-widget card-recent-post"><div class="item-headline"><i class="fas fa-history"></i><span>Recent Posts</span></div><div class="aside-list"><div class="aside-list-item no-cover"><div class="content"><a class="title" href="/2026/12/06/folly-coro-%E5%87%BD%E6%95%B0%E7%9D%80%E8%89%B2%E5%88%86%E6%9E%90/" title="folly::coro 如何缓解 C++20 协程的“函数着色”问题">folly::coro 如何缓解 C++20 协程的“函数着色”问题</a><time datetime="2026-12-06T07:37:37.000Z" title="Created 2026-12-06 15:37:37">2026-12-06</time></div></div><div class="aside-list-item no-cover"><div class="content"><a class="title" href="/2026/01/26/hello-world/" title="Hello World">Hello World</a><time datetime="2026-01-26T01:48:07.792Z" title="Created 2026-01-26 09:48:07">2026-01-26</time></div></div><div class="aside-list-item no-cover"><div class="content"><a class="title" href="/2026/01/15/BlueStore%E5%86%99%E5%85%A5%E6%B5%81%E7%A8%8B%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/" title="BlueStore写入流程源码分析">BlueStore写入流程源码分析</a><time datetime="2026-01-14T16:25:14.000Z" title="Created 2026-01-15 00:25:14">2026-01-15</time></div></div><div class="aside-list-item no-cover"><div class="content"><a class="title" href="/2025/12/11/ceph%E7%BC%96%E8%AF%91%E8%B0%83%E8%AF%95/" title="ceph编译调试">ceph编译调试</a><time datetime="2025-12-10T16:35:37.000Z" title="Created 2025-12-11 00:35:37">2025-12-11</time></div></div></div></div></div></div></main><footer id="footer"><div class="footer-other"><div class="footer-copyright"><span class="copyright">&copy;&nbsp;2025 - 2026 By Rebellion</span><span class="framework-info"><span>Framework </span><a target="_blank" rel="noopener" href="https://hexo.io">Hexo 8.0.0</a><span class="footer-separator">|</span><span>Theme </span><a target="_blank" rel="noopener" href="https://github.com/jerryc127/hexo-theme-butterfly">Butterfly 5.5.2</a></span></div></div></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading Mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" title="Table of Contents"><i class="fas fa-list-ul"></i></button><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.5.2"></script><script src="/js/main.js?v=5.5.2"></script><div class="js-pjax"></div><script async data-pjax src="/"></script></div></body></html>
