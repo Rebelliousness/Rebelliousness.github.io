@@ -569,7 +569,7 @@
 <td><code>final_suspend</code></td>
 </tr>
 <tr>
-<td><code>co_return;</code>（Task<void>）</void></td>
+<td><code>co_return;</code>（Task<void>）</td>
 <td><code>return_void()</code></td>
 <td><code>result_.emplace()</code></td>
 <td><code>final_suspend</code></td>
@@ -814,7 +814,7 @@
 <h4 id="4-6-6-边界情况"><a href="#4-6-6-边界情况" class="headerlink" title="4.6.6 边界情况"></a>4.6.6 边界情况</h4><ul>
 <li><strong>未启动的 Task</strong>：<code>initial_suspend</code> 是 <code>suspend_always</code>，协程体不会执行，<code>co_return</code> 也不会发生；Task 析构时直接销毁帧。</li>
 <li><strong>挂起中被销毁</strong>：帧销毁，<code>co_return</code> 不会执行，<code>result_</code> 不会产生值。</li>
-<li><strong>Task<T> 漏写 co_return</T></strong>：<code>TaskPromise&lt;T&gt;</code> 没有 <code>return_void</code>，编译失败（void Task 可以自然结束）。</li>
+<li><strong>Task<T> 漏写 co_return</strong>：<code>TaskPromise&lt;T&gt;</code> 没有 <code>return_void</code>，编译失败（void Task 可以自然结束）。</li>
 <li><strong><code>co_return co_await f();</code></strong>：先完成内层 <code>co_await</code>，再把结果交给 <code>return_value</code>。</li>
 <li><strong><code>co_return</code> 的值转换失败</strong>：如果 <code>return_value</code> 抛出，协程的隐式 try&#x2F;catch 会调用 <code>unhandled_exception</code>，把异常存进 <code>result_</code>，再进 final_suspend。</li>
 <li><strong><code>co_return</code> 不能返回 <code>co_error</code>&#x2F;<code>co_result</code></strong>：它们是 <code>yield_value</code> 的输入，应写 <code>co_yield co_error(...)</code>&#x2F;<code>co_yield co_result(...)</code>。</li>
